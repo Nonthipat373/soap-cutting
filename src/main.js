@@ -6,7 +6,7 @@ import {
 } from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { Soap } from './soap.js';
+import { K, Soap } from './soap.js';
 import { Knife } from './knife.js';
 import { FORMS, form as named } from './forms.js';
 import { shaper } from './shape.js';
@@ -253,17 +253,41 @@ scene.add(blade);
 
 // ---- camera and pointer -------------------------------------------------
 let awake = true;
+const [PITCH, YAW] = [0.4, 0.24];
+const toward = new Vector3(Math.sin(YAW) * Math.cos(PITCH), Math.sin(PITCH), Math.cos(YAW) * Math.cos(PITCH)); // from the soap to the camera
+const eye = () => (camera.aspect < 0.85 ? 2.6 : 3.9); // the height it looks at: leaves room above for the raised knife
+let far; // how far back the camera stands
+// How far back it has to be for this soap: on a narrow screen, far enough to leave
+// room for a finger beside it, clear of the edge, where a swipe means "back".
+function wanted() {
+  const wide = Math.tan((camera.fov * Math.PI) / 360) * camera.aspect; // half the view's width, one unit away
+  const room = clamp(innerWidth * 0.22, 82, 110); // pixels on each side
+  const share = wide * Math.max(0.3, 1 - (2 * room) / innerWidth);
+  let least = Math.max(37, 8.6 / wide);
+  form.rings.forEach((ring, k) => {
+    for (const q of ring.flat())
+      for (const z of [-form.depths[k], form.depths[k]]) {
+        const [x, y] = [q.X / K, Math.max(0, q.Y / K) - eye()];
+        const across = x * Math.cos(YAW) - z * Math.sin(YAW);
+        least = Math.max(least, Math.abs(across) / share + tmp.set(x, y, z).dot(toward));
+      }
+  });
+  return least;
+}
+function stand(dist) {
+  far = dist;
+  camera.position.copy(toward).multiplyScalar(dist);
+  camera.position.y += eye();
+  camera.lookAt(0, eye(), 0);
+  camera.updateMatrixWorld();
+  awake = true;
+}
 function fit() {
   renderer.setSize(innerWidth, innerHeight, false);
   camera.aspect = innerWidth / innerHeight;
-  const tan = Math.tan((camera.fov * Math.PI) / 360);
-  const dist = Math.max(37, 8.6 / (tan * camera.aspect));
-  const [pitch, yaw] = [0.4, 0.24];
-  const y = camera.aspect < 0.85 ? 2.6 : 3.9; // leave room above for the raised knife
-  camera.position.set(Math.sin(yaw) * Math.cos(pitch) * dist, y + Math.sin(pitch) * dist, Math.cos(yaw) * Math.cos(pitch) * dist);
-  camera.lookAt(0, y, 0);
   camera.updateProjectionMatrix();
-  awake = true;
+  glide = null;
+  stand(wanted());
 }
 addEventListener('resize', fit);
 
@@ -449,6 +473,7 @@ function moveKnife(dt) {
 // ---- new bar ------------------------------------------------------------
 let clock = 0;
 let emptyFor = 0;
+let glide = null; // the camera's distance before and after a change of soap
 function fresh() {
   if (phase !== 'play') return;
   phase = 'sweep';
@@ -472,6 +497,7 @@ function changeover(dt) {
     knife = new Knife(soap);
     look.set(SOAPS[colour], form);
     sizeBlade();
+    glide = [far, wanted()];
     refresh();
     pieces.setBar(soap.parts);
     standing.position.x = loose.position.x = crumbs.position.x = 0;
@@ -481,7 +507,9 @@ function changeover(dt) {
   }
   const t = Math.min(1, clock / 0.32);
   standing.position.y = 15 * (1 - t * t);
+  if (glide) stand(glide[0] + (glide[1] - glide[0]) * t * t * (3 - 2 * t));
   if (t === 1) {
+    glide = null;
     phase = 'play';
     audio?.thud();
   }

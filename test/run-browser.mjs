@@ -5,7 +5,7 @@ import { FORMS } from '../src/forms.js';
 const run = (part) => new Promise((done) =>
   spawn(process.execPath, ['test/browser.mjs', part], { stdio: 'inherit', timeout: 60000 }).on('exit', (c) => done(c === 0)));
 const ok = [];
-const queue = ['soaps', 'touch', 'deal', 'sound', ...FORMS.map((f) => `shape:${f.id}`)];
+const queue = ['sides', 'soaps', 'touch', 'deal', 'sound', ...FORMS.map((f) => `shape:${f.id}`)];
 const lane = async () => {
   while (queue.length) ok.push(await run(queue.shift()));
 };

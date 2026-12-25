@@ -1,11 +1,12 @@
 // Drives the built page in real Chrome with the mouse and with touch.
-// Pictures go to .shots/. Usage: node test/browser.mjs play|soaps|deal|touch|sound|shape:star
+// Pictures go to .shots/. Usage: node test/browser.mjs play|soaps|deal|touch|sides|sound|shape:star
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import puppeteer from 'puppeteer-core';
 import { FORMS, form } from '../src/forms.js';
+import { K } from '../src/soap.js';
 
 const part = process.argv[2];
 const url = process.env.URL ?? pathToFileURL('docs/index.html').href;
@@ -321,6 +322,54 @@ try {
       assert.deepEqual(problems, []);
       await p.close();
     }
+
+  // On a phone held upright there must be room for a finger beside every soap, clear
+  // of the edge of the screen, where a swipe means "back".
+  if (part === 'sides') {
+    const phone = (width, height) => ({ width, height, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+    const room = async (p) => {
+      const { shape } = await S(p);
+      const { rings, depths } = form(shape);
+      const points = rings.flatMap((ring, k) => ring.flat().filter((_, i) => i % 3 === 0)
+        .flatMap((q) => [-1, 1].map((way) => [q.X / K, Math.max(0, q.Y / K), way * depths[k]])));
+      const [from, to] = await p.evaluate((all) => {
+        const xs = all.map((q) => window.__soap.screen(...q)[0]);
+        return [Math.min(...xs), Math.max(...xs)];
+      }, points);
+      const { width } = p.viewport();
+      const found = `${shape} at ${width}: ${from.toFixed(0)} px left, ${(width - to).toFixed(0)} px right, soap ${(to - from).toFixed(0)} px`;
+      console.log(`  ${found}`);
+      assert.ok(Math.min(from, width - to) >= 78, `too little room beside it: ${found}`);
+      assert.ok(to - from >= 150, `too small to aim at: ${found}`);
+      return [from, to];
+    };
+    for (const f of FORMS) {
+      const { p, problems } = await open(phone(360, 640), shaped(f.id));
+      await room(p);
+      await p.setViewport(phone(390, 844)); // turned or resized while playing
+      await wait(150);
+      const [from] = await room(p);
+      const y = (await screen(p, 0, f.H * 0.45))[1];
+      await p.touchscreen.touchStart(from / 2, y);
+      for (let x = from / 2; x < 200; x += 12) await p.touchscreen.touchMove(x, y);
+      const s = await S(p);
+      assert.deepEqual([s.zone, s.stroke], ['side', 'slice'], `${f.id}: starting beside it slices`);
+      await p.touchscreen.touchEnd();
+      await until(p, (now) => !now.stroke);
+      await shot(p, `sides-${f.id}`);
+      assert.deepEqual(problems, []);
+      await p.close();
+    }
+    // and after the soap has been swapped for another shape
+    const { p } = await open(phone(390, 844), url);
+    for (let k = 0; k < 3; k++) {
+      await p.evaluate(() => document.querySelector('#fresh').click());
+      await until(p, (s) => s.phase !== 'play');
+      await until(p, (s) => s.phase === 'play');
+      await room(p);
+    }
+    await p.close();
+  }
 
   // Rendered offline: present, not clipped, stops when it should.
   if (part === 'sound') {
