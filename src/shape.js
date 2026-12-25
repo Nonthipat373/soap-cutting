@@ -1,39 +1,59 @@
-// Turns a flat part into a solid: a bar with softened edges front and back, cut
+// Turns a flat part into a solid: as thick as its form says at every point, and cut
 // straight through from front to back along the part's outline.
 import { BufferAttribute, BufferGeometry, ShapeUtils, Vector2 } from 'three';
-import { K, area, both, grow, minus, outline } from './soap.js';
+import { K, area, both, grow, minus } from './soap.js';
 
 const flat = (shapes) => shapes.flat();
 
 const SKIN = 0;
 const CUT = 1;
 const DARK = 2; // the shadowed bottom of a groove
-const BANDS = 5;
 
-export function shaper(size) {
-  const { W, H, D, R, B } = size;
-  const step = (k) => (k / BANDS) * (Math.PI / 2);
-  const insets = Array.from({ length: BANDS + 1 }, (_, k) => B * (1 - Math.cos(step(k))));
-  const depths = insets.map((_, k) => D / 2 - B + B * Math.sin(step(k)));
-  const rings = insets.map((i) => outline(size, i));
+// The triangulator is happy with long slivers along one side of a bevel band, which
+// would leave the band flat there. Swap shared edges until every triangle joins its
+// nearest corners (Delaunay), so bands slope evenly from ring to ring.
+function evenOut(tris, p) {
+  const n = p.length;
+  const turn = (a, b, c) => (p[b].x - p[a].x) * (p[c].y - p[a].y) - (p[b].y - p[a].y) * (p[c].x - p[a].x);
+  const at = new Map(); // directed edge → its triangle
+  const own = (t) => t.forEach((a, i) => at.set(a * n + t[(i + 1) % 3], t));
+  for (const t of tris) {
+    if (turn(...t) < 0) t.reverse();
+    own(t);
+  }
+  const todo = [...at.keys()];
+  for (let left = todo.length * 8; todo.length && left > 0; left--) {
+    const e = todo.pop();
+    const [a, b] = [Math.floor(e / n), e % n];
+    const [t, u] = [at.get(e), at.get(b * n + a)];
+    if (!t || !u) continue;
+    const c = t.find((v) => v !== a && v !== b);
+    const d = u.find((v) => v !== a && v !== b);
+    const [ax, ay, bx, by, cx, cy] = [p[a].x - p[d].x, p[a].y - p[d].y, p[b].x - p[d].x, p[b].y - p[d].y, p[c].x - p[d].x, p[c].y - p[d].y];
+    const inside = (ax * ax + ay * ay) * (bx * cy - cx * by) - (bx * bx + by * by) * (ax * cy - cx * ay) + (cx * cx + cy * cy) * (ax * by - bx * ay);
+    if (inside < 1e-9 || turn(c, a, d) < 1e-9 || turn(d, b, c) < 1e-9) continue;
+    at.delete(e);
+    at.delete(b * n + a);
+    [t[0], t[1], t[2]] = [c, a, d];
+    [u[0], u[1], u[2]] = [d, b, c];
+    own(t);
+    own(u);
+    todo.push(a * n + d, d * n + b, b * n + c, c * n + a);
+  }
+  return tris;
+}
 
-  // Distance in from the bar's silhouette, and the direction out of it.
-  function rim(x, y) {
-    const [cx, cy] = [x, y - H / 2];
-    const [qx, qy] = [Math.abs(cx) - (W / 2 - R), Math.abs(cy) - (H / 2 - R)];
-    const [sx, sy] = [Math.sign(cx) || 1, Math.sign(cy) || 1];
-    if (qx > 0 && qy > 0) {
-      const l = Math.hypot(qx, qy);
-      return [Math.max(0, R - l), (sx * qx) / l, (sy * qy) / l];
-    }
-    return qx > qy ? [Math.max(0, R - qx), sx, 0] : [Math.max(0, R - qy), 0, sy];
-  }
-  function zAt(d) {
-    if (d >= B) return D / 2;
-    let k = 1;
-    while (d > insets[k]) k++;
-    return depths[k - 1] + ((d - insets[k - 1]) / (insets[k] - insets[k - 1])) * (depths[k] - depths[k - 1]);
-  }
+// The same outline with a corner at least every 0.4.
+const divide = (ring) => ring.flatMap((a, i) => {
+  const b = ring[(i + 1) % ring.length];
+  const n = Math.ceil(Math.hypot(b.X - a.X, b.Y - a.Y) / K / 0.4);
+  return Array.from({ length: n }, (_, k) => ({ X: Math.round(a.X + ((b.X - a.X) * k) / n), Y: Math.round(a.Y + ((b.Y - a.Y) * k) / n) }));
+});
+
+export function shaper(form) {
+  const { B, insets, rings, bands } = form;
+  const rim = (x, y) => form.rim(x, y);
+  const zAt = (d) => form.zAt(d);
 
   function solid(part, o) {
     const out = { pos: [], nor: [], home: [], cap: [], run: [] };
@@ -54,7 +74,7 @@ export function shaper(size) {
         const c = cap === DARK ? 0 : 1 - Math.min(1, d / B);
         return [x, y, zAt(d) - sink, gx * c, gy * c, Math.sqrt(1 - c * c)];
       });
-      for (const [i, j, k] of ShapeUtils.triangulateShape(loops[0], loops.slice(1))) {
+      for (const [i, j, k] of evenOut(ShapeUtils.triangulateShape(loops[0], loops.slice(1)), all)) {
         const [a, b, c] = [v[i], v[j], v[k]];
         const turn = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
         if (Math.abs(turn) < 1e-9) continue;
@@ -82,7 +102,7 @@ export function shaper(size) {
       for (let i = 0; i < n; i++) {
         const [a, b] = [p[i], p[(i + 1) % n]];
         const at = (t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
-        const depth = (t) => rim(...at(t))[0];
+        const depth = (t) => form.depth(...at(t));
         const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
         const skin = !dark && depth(0) < 0.012 && depth(1) < 0.012 && depth(0.5) < 0.012;
         let [na, nb] = [normal[i], normal[i]];
@@ -92,11 +112,18 @@ export function shaper(size) {
           na = blend(normal[i], normal[(i + n - 1) % n]);
           nb = blend(normal[i], normal[(i + 1) % n]);
           // Break the edge wherever it crosses a bevel ring, to meet the face exactly.
-          // Depth has no dip along a straight line, so deep ends mean a deep edge.
-          const deep = depth(0) >= B && depth(1) >= B;
-          const parts = deep ? 0 : Math.max(1, Math.ceil(len / 0.25));
+          const parts = Math.max(1, Math.ceil(len / 0.25));
+          const marks = [0];
           for (let s = 0; s < parts; s++) {
-            const [t0, t1] = [s / parts, (s + 1) / parts];
+            // An edge that only just dips over a ring crosses it twice in one go, so
+            // also break where the depth turns round: the top of a curve through 3 points.
+            const [d0, dm, d1] = [depth(s / parts), depth((s + 0.5) / parts), depth((s + 1) / parts)];
+            const turn = (3 * d0 - 4 * dm + d1) / (4 * (d0 + d1 - 2 * dm));
+            if (turn > 0.001 && turn < 0.999) marks.push((s + turn) / parts);
+            marks.push((s + 1) / parts);
+          }
+          for (let s = 0; s + 1 < marks.length; s++) {
+            const [t0, t1] = [marks[s], marks[s + 1]];
             const [d0, d1] = [depth(t0), depth(t1)];
             const hits = [];
             for (const inset of insets) {
@@ -131,19 +158,17 @@ export function shaper(size) {
       }
     }
 
+    // Where the shape is round all over, a straight cut still has a curved edge.
+    const own = form.B > 1.2 ? part.rings.map(divide) : part.rings;
     // The flat middle in one go, then the bevel ring by ring, from what is left.
-    const [x0, y0, x1, y1] = part.box;
-    if (x0 >= B - W / 2 && x1 <= W / 2 - B && y0 >= B && y1 <= H - B) for (const shape of minus(part.rings, [])) face(shape, SKIN, 0);
-    else {
-      for (const shape of both(part.rings, [rings[BANDS]])) face(shape, SKIN, 0);
-      let rest = flat(minus(part.rings, [rings[BANDS]]));
-      for (let k = BANDS - 1; k > 0 && rest.length; k--) {
-        for (const shape of both(rest, [rings[k]])) face(shape, SKIN, 0);
-        rest = flat(minus(rest, [rings[k]]));
-      }
-      if (rest.length) for (const shape of minus(rest, [])) face(shape, SKIN, 0);
+    for (const shape of both(own, rings[bands])) face(shape, SKIN, 0);
+    let rest = flat(minus(own, rings[bands]));
+    for (let k = bands - 1; k > 0 && rest.length; k--) {
+      for (const shape of both(rest, rings[k])) face(shape, SKIN, 0);
+      rest = flat(minus(rest, rings[k]));
     }
-    for (const ring of part.rings) wall(ring, false, 0);
+    if (rest.length) for (const shape of minus(rest, [])) face(shape, SKIN, 0);
+    for (const ring of own) wall(ring, false, 0);
 
     // Fill grooves with something dark, just below the surface.
     for (const shape of minus(grow(part.solid, -0.045), grow(part.rings, -0.02))) {

@@ -12,7 +12,7 @@ const { ctDifference, ctIntersection } = C.ClipType;
 
 // `strict` keeps outlines from touching themselves: worth its cost for real cuts only.
 export function clip(type, subject, by, strict = false) {
-  const c = new C.Clipper(strict ? C.Clipper.ioStrictlySimple : 0);
+  const c = new C.Clipper(strict ? C.Clipper.ioStrictlySimple : C.Clipper.ioPreserveCollinear);
   c.AddPaths(subject, C.PolyType.ptSubject, true);
   c.AddPaths(by, C.PolyType.ptClip, true);
   const tree = new C.PolyTree();
@@ -22,29 +22,18 @@ export function clip(type, subject, by, strict = false) {
 export const minus = (a, b) => clip(ctDifference, a, b);
 export const both = (a, b) => clip(ctIntersection, a, b);
 
-export function grow(paths, by, open = false) {
-  const o = new C.ClipperOffset(2, 0.004 * K);
+export function grow(paths, by, open = false, tolerance = 0.004) {
+  const o = new C.ClipperOffset(2, tolerance * K);
   o.AddPaths(paths, C.JoinType.jtRound, open ? C.EndType.etOpenRound : C.EndType.etClosedPolygon);
   const out = new C.Paths();
   o.Execute(out, by * K);
   return out;
 }
 
-export const area = (rings) => rings.reduce((s, r) => s + C.Clipper.Area(r), 0) / K / K;
+// Without corners that hardly bend the outline.
+export const trim = (paths, by) => C.Clipper.CleanPolygons(paths, by * K).filter((r) => r.length > 2);
 
-// Rounded rectangle, shrunk by `inset`.
-export function outline({ W, H, R }, inset = 0, arc = 16) {
-  const pts = [];
-  for (const [sx, sy, from] of [[1, 1, 0], [-1, 1, 1], [-1, -1, 2], [1, -1, 3]])
-    for (let k = 0; k <= arc; k++) {
-      const a = ((from + k / arc) * Math.PI) / 2;
-      pts.push({
-        X: Math.round((sx * (W / 2 - R) + Math.cos(a) * (R - inset)) * K),
-        Y: Math.round((H / 2 + sy * (H / 2 - R) + Math.sin(a) * (R - inset)) * K),
-      });
-    }
-  return pts;
-}
+export const area = (rings) => rings.reduce((s, r) => s + C.Clipper.Area(r), 0) / K / K;
 
 function inRings(rings, x, y) {
   let odd = false;
@@ -57,8 +46,9 @@ function inRings(rings, x, y) {
 }
 
 export class Part {
-  constructor(rings) {
+  constructor(rings, grip = 0) {
     this.rings = rings; // [outer, ...holes]
+    this.grip = grip;
     this.area = area(rings);
     const [xs, ys] = [rings[0].map((p) => p.X), rings[0].map((p) => p.Y)];
     this.box = [Math.min(...xs) / K, Math.min(...ys) / K, Math.max(...xs) / K, Math.max(...ys) / K];
@@ -89,14 +79,14 @@ export class Part {
     if (feet.length < 2) return false;
     const [a, b] = [Math.min(...feet), Math.max(...feet)];
     const [x] = this.centre;
-    return x > a && x < b && this.box[3] < TIPPY * (b - a);
+    return x > a - this.grip && x < b + this.grip && this.box[3] < TIPPY * (b - a);
   }
 }
 
 export class Soap {
-  constructor(size) {
-    this.size = size;
-    this.parts = [new Part([outline(size)])];
+  constructor(form) {
+    this.form = form;
+    this.parts = [new Part(form.body, form.grip)];
     this.whole = this.parts[0].area;
   }
 
@@ -125,12 +115,12 @@ export class Soap {
       out.changed = true;
       out.length += lost / KERF;
       for (const rings of shapes) {
-        const tidy = C.Clipper.CleanPolygons(rings, 0.0015 * K).filter((r) => r.length > 2);
+        const tidy = trim(rings, 0.0015);
         if (!tidy.length || area(tidy) < DUST) {
           out.dust.push([rings[0][0].X / K, rings[0][0].Y / K]);
           continue;
         }
-        const p = new Part(tidy);
+        const p = new Part(tidy, part.grip);
         (p.stands ? next : out.freed).push(p);
       }
     }
@@ -155,6 +145,11 @@ export class Soap {
         }
     }
     return top;
+  }
+
+  // The same for a blade, which does not drop into a groove it passes over.
+  roofAt(x) {
+    return this.topAt(x) || Math.max(this.topAt(x - KERF * 1.5), this.topAt(x + KERF * 1.5));
   }
 
   get high() {

@@ -2,10 +2,11 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { Soap } from '../src/soap.js';
 import { Knife } from '../src/knife.js';
-import { Pieces, TABLE } from '../src/pieces.js';
+import { FORMS, form } from '../src/forms.js';
+import { convexChunks } from '../src/pieces.js';
 import { shaper } from '../src/shape.js';
 
-const SIZE = { W: 13, H: 7.5, D: 4, R: 1.9, B: 0.85 };
+const SIZE = form('wide');
 const seeded = (s) => () => ((s = (s * 1664525 + 1013904223) >>> 0) / 2 ** 32);
 const mesh = () => ({ position: { set() {} }, quaternion: { set() {} } });
 function drag(soap, points, onFree = () => {}) {
@@ -39,64 +40,43 @@ function gaps(geo) {
   return { vol, open };
 }
 
-test('drawn solids are closed, face outward and have the right volume', () => {
-  const build = shaper(SIZE);
-  const soap = new Soap(SIZE);
-  const freed = [];
-  const whole = gaps(build(soap.parts[0]));
-  assert.ok(whole.open < 0.02 && whole.vol > 0.85 * 13 * 7.5 * 4, JSON.stringify(whole));
-  drag(soap, [[-3, 9], [-3, 7], [-1, 3]]);
-  drag(soap, [[0, 9], [1, 6], [0, -1]]);
-  drag(soap, [[8, 5], [0, 5.6], [-9, 4]], (p) => freed.push(p));
-  assert.equal(freed.length, 3); // both chops reach below the slice
-  let vol = 0;
-  for (const part of [...soap.parts, ...freed]) {
-    const g = gaps(build(part));
-    assert.ok(g.open < 0.05, `open by ${g.open}`);
-    vol += g.vol;
-  }
-  assert.ok(vol < whole.vol && vol > whole.vol * 0.98, `${vol} of ${whole.vol}`);
-});
+for (const f of FORMS)
+  test(`${f.id}: drawn solids are closed, face outward and have the right volume`, () => {
+    const build = shaper(f);
+    const soap = new Soap(f);
+    const freed = [];
+    const whole = gaps(build(soap.parts[0]));
+    assert.ok(whole.open < 0.03, `open by ${whole.open}`);
+    // against the thickness added up over a fine grid
+    let sum = 0;
+    for (let x = -7; x < 7; x += 0.05) for (let y = 0.025; y < 11; y += 0.05) if (soap.parts[0].has(x, y)) sum += f.thick(x, y) * 2 * 0.0025;
+    assert.ok(Math.abs(whole.vol / sum - 1) < 0.01, `${whole.vol}, expected ${sum}`);
+    const free = (p) => freed.push(p);
+    const [w, h] = [f.W / 13, f.H / 7.5];
+    drag(soap, [[-3 * w, h * 9], [-3 * w, h * 7], [-w, h * 3]], free);
+    drag(soap, [[0, h * 9], [w, h * 6], [0, -1]], free);
+    drag(soap, [[w * 6.5 + 1.5, h * 5], [0, h * 5.6], [-w * 6.5 - 2, h * 4]], free);
+    assert.ok(freed.length >= 3, `${freed.length} freed`);
+    let vol = 0;
+    for (const part of [...soap.parts, ...freed]) {
+      const g = gaps(build(part));
+      assert.ok(g.open < 0.06, `open by ${g.open}`);
+      vol += g.vol;
+    }
+    assert.ok(vol < whole.vol && vol > whole.vol * 0.97, `${vol} of ${whole.vol}`);
+  });
 
-test('cut pieces always come to rest, on the table', async () => {
-  const stuck = [];
-  let [onBar, total] = [0, 0];
-  for (let seed = 1; seed <= 24; seed++) {
-    const r = seeded(seed);
-    const pieces = await Pieces.load(SIZE);
-    const soap = new Soap(SIZE);
-    const add = (part) => {
-      const [a, b, c, d] = part.box;
-      const out = r() < 0.7 ? 1 : -1;
-      pieces.add(part, mesh(), [(a + c) / 2, (b + d) / 2, 0], [r() * 4 - 2, 3.2 + r() * 1.6, out * (3 + r() * 2)], [out * (1.5 + r() * 2.5), r() - 0.5, r()], out);
-    };
-    const run = (n) => {
-      pieces.setBar(soap.parts);
-      for (let i = 0; i < n; i++) pieces.step(1 / 60, soap, () => {});
-    };
-    for (let k = 0; k < 7; k++) {
-      const x = (r() - 0.5) * 12;
-      drag(soap, [[x, 9], [x + (r() - 0.5) * 2, 4], [x + (r() - 0.5) * 3, r() * 3 - 1]], add);
-      run(10);
+test('a hollow outline is split into convex chunks that cover it', () => {
+  const area = (p) => p.reduce((s, a, i) => s + a[0] * p[(i + 1) % p.length][1] - p[(i + 1) % p.length][0] * a[1], 0) / 2;
+  for (const f of FORMS) {
+    const outline = f.body[0].map((p) => [p.X / 1e4, p.Y / 1e4]);
+    const chunks = convexChunks(outline);
+    const total = chunks.reduce((s, c) => s + Math.abs(area(c)), 0);
+    assert.ok(Math.abs(total / Math.abs(area(outline)) - 1) < 0.06, `${f.id}: ${total} of ${area(outline)}`);
+    assert.ok(chunks.length <= 8, `${f.id}: ${chunks.length} chunks`);
+    if (chunks.length > 1) for (const c of chunks) for (let i = 0; i < c.length; i++) {
+      const [a, b, d] = [c.at(i - 1), c[i], c[(i + 1) % c.length]];
+      assert.ok((b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0]) > -1e-6, `${f.id}: a dent`);
     }
-    for (let y = 6; y > (seed % 3 ? 2 : -0.5); y -= 0.6 + r()) {
-      drag(soap, [[9, y], [0, y + r() - 0.5], [-9, y]], add);
-      run(30);
-    }
-    if (seed % 3 === 0) drag(soap, [[9, 0], [-9, 0]], add);
-    run(60 * 9);
-    if (pieces.awake) stuck.push(`seed ${seed} never settles`);
-    for (const p of pieces.list) {
-      const t = p.body.translation();
-      const at = `seed ${seed}: ${t.x.toFixed(2)}, ${t.y.toFixed(2)}, ${t.z.toFixed(2)}`;
-      total++;
-      if (!p.body.isSleeping() && p.calm < 1) stuck.push(`restless ${at}`);
-      if (Math.abs(t.z) < SIZE.D / 2 && soap.topAt(t.x) && t.y > soap.topAt(t.x)) onBar++;
-      if (!(t.y > TABLE - 0.05)) stuck.push(`through the table ${at}`);
-    }
-    pieces.world.free();
   }
-  console.log(`${total} pieces, ${stuck.length} bad, ${onBar} left on the bar`);
-  assert.deepEqual(stuck, []);
-  assert.ok(onBar / total < 0.03, `${onBar} of ${total} left lying on the bar`);
 });

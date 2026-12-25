@@ -8,12 +8,12 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { Soap } from './soap.js';
 import { Knife } from './knife.js';
+import { FORMS, form as named } from './forms.js';
 import { shaper } from './shape.js';
 import { Pieces, TABLE, BOARD } from './pieces.js';
 import { soapLook, woodTexture } from './look.js';
 import { SoapAudio } from './audio.js';
 
-const SIZE = { W: 13, H: 7.5, D: 4, R: 1.9, B: 0.85 };
 const SOAPS = [
   { name: 'มะกรูด', base: '#93bf80', vein: '#dcebc0', table: '#e6c7ae', ink: '#2c2a20' },
   { name: 'อัญชัน', base: '#7486d2', vein: '#cdd3f5', table: '#efc85a', ink: '#2a2540' },
@@ -76,9 +76,26 @@ board.receiveShadow = board.castShadow = true;
 scene.add(table, board);
 
 // ---- soap ---------------------------------------------------------------
-const look = soapLook(SIZE);
-const build = shaper(SIZE);
-let soap = new Soap(SIZE);
+// Every new bar has another shape: all of them once, in a shuffled order, then again.
+// ?shape=star in the address keeps to that one.
+const only = named(new URLSearchParams(location.search).get('shape'));
+const deck = [];
+function deal(last) {
+  if (only) return only;
+  if (!deck.length) {
+    deck.push(...FORMS);
+    for (let k = deck.length - 1; k > 0; k--) {
+      const j = Math.floor(Math.random() * (k + 1));
+      [deck[k], deck[j]] = [deck[j], deck[k]];
+    }
+    if (deck.at(-1) === last) deck.unshift(deck.pop()); // never the same twice running
+  }
+  return deck.pop();
+}
+let form = deal();
+const look = soapLook();
+let build = shaper(form);
+let soap = new Soap(form);
 let knife = new Knife(soap);
 let pieces;
 const standing = new Group();
@@ -125,7 +142,7 @@ function free(part, kind, speed) {
   }
   loose.add(mesh);
   audio?.snap(piece.size, pan(o[0]));
-  for (let k = 0; k < 5; k++) crumble(a + Math.random() * (c - a), b, SIZE.D / 2, dir * 2);
+  for (let k = 0; k < 5; k++) spill(a + Math.random() * (c - a), b, 1, dir * 2);
   const old = pieces.list.length > MAX_PIECES && pieces.list.find((p) => p.body.isSleeping());
   if (old) drop(old);
 }
@@ -164,6 +181,9 @@ function crumble(x, y, z, vx = 0) {
   crumbNext = (crumbNext + 1) % CRUMBS;
 }
 
+// ... from the front (1) or back (-1) of the soap at x, y.
+const spill = (x, y, side, vx) => crumble(x, y, side * (form.depth(x, y) < 99 ? form.thick(x, y) : form.D / 2), vx);
+
 function stepCrumbs(dt) {
   let live = false;
   crumb.forEach((c, k) => {
@@ -176,7 +196,7 @@ function stepCrumbs(dt) {
       c.p.addScaledVector(c.v, dt);
       c.a += dt * 12;
       const onBoard = Math.abs(c.p.x) < BOARD.x && Math.abs(c.p.z) < BOARD.z;
-      const floor = (Math.abs(c.p.z) < SIZE.D / 2 ? soap.topAt(c.p.x) : 0) || (onBoard ? 0 : TABLE);
+      const floor = (Math.abs(c.p.z) < form.front ? soap.topAt(c.p.x) : 0) || (onBoard ? 0 : TABLE);
       if (c.p.y < floor + 0.04 && c.v.y < 0) {
         c.p.y = floor + 0.04;
         c.still = floor <= 0; // on the bar it may be cut loose again
@@ -203,6 +223,7 @@ function clearCrumbs() {
 // handle toward the viewer. Rolled about z to slice sideways.
 const blade = new Group();
 const BLADE = { height: 3.5, back: -3, front: 3.1, thick: 0.17 };
+let sizeBlade; // long enough to reach through the soap
 {
   const steel = new MeshStandardMaterial({ color: '#dfe4e7', metalness: 0.8, roughness: 0.26 });
   const wood = new MeshStandardMaterial({ color: '#6b4128', roughness: 0.55 });
@@ -214,11 +235,16 @@ const BLADE = { height: 3.5, back: -3, front: 3.1, thick: 0.17 };
   const plate = new Mesh(geo, steel);
   const collar = new Mesh(new CylinderGeometry(0.27, 0.33, 0.7, 20), steel);
   collar.rotation.x = Math.PI / 2;
-  collar.position.set(0, BLADE.height - 0.75, BLADE.front + 0.3);
   const grip = new Mesh(new CapsuleGeometry(0.4, 3.1, 6, 20), wood);
   grip.rotation.x = Math.PI / 2;
   grip.scale.x = 0.8;
-  grip.position.set(0, BLADE.height - 0.75, BLADE.front + 2.4);
+  sizeBlade = () => {
+    const front = form.D / 2 + 1.1;
+    plate.scale.z = front / BLADE.front;
+    collar.position.set(0, BLADE.height - 0.75, front + 0.3);
+    grip.position.set(0, BLADE.height - 0.75, front + 2.4);
+  };
+  sizeBlade();
   blade.add(plate, collar, grip);
   for (const m of blade.children) m.castShadow = true;
 }
@@ -246,7 +272,7 @@ const ray = new Raycaster();
 const ndc = new Vector2();
 const plane = new Plane(new Vector3(0, 0, 1), 0);
 const hand = new Vector3();
-let depth = SIZE.D / 2; // the upright plane the hand moves in
+let depth = form.front; // the upright plane the hand moves in
 let pressed = false; // a press waiting for the next frame
 let phase = 'drop'; // drop → play → sweep → drop
 
@@ -261,19 +287,30 @@ function track() {
   if (ray.ray.intersectPlane(plane, tmp)) hand.set(clamp(tmp.x, -14, 14), clamp(tmp.y, -3, 14), depth);
 }
 // Choose that plane: where the pointer meets the soap, so the cut starts exactly
-// under it, or level with the front when it is off the soap.
-function reach() {
+// under it, or level with the front when it is off the soap. While only hovering
+// (dt given) it moves over gradually, or the knife would skip at the soap's edges.
+function reach(dt) {
   cast();
   const { origin: o, direction: d } = ray.ray;
-  depth = SIZE.D / 2;
-  for (let k = 0; k <= 32; k++) {
-    const z = SIZE.D / 2 - (k / 32) * SIZE.D;
+  const hits = (z) => {
     const t = (z - o.z) / d.z;
-    if (soap.inside(o.x + d.x * t, o.y + d.y * t)) {
-      depth = z;
+    const [x, y] = [o.x + d.x * t, o.y + d.y * t];
+    return soap.inside(x, y) && Math.abs(z) <= form.thick(x, y) + 0.02;
+  };
+  let to = form.front;
+  const step = form.D / 24;
+  for (let z = form.D / 2; z >= -form.D / 2; z -= step)
+    if (hits(z)) {
+      let clear = z + step;
+      for (let k = 0; k < 5; k++) {
+        const mid = (z + clear) / 2;
+        if (hits(mid)) z = mid;
+        else clear = mid;
+      }
+      to = z;
       break;
     }
-  }
+  depth = dt ? to + (depth - to) * Math.exp(-dt * 14) : to;
   track();
 }
 
@@ -286,6 +323,7 @@ canvas.addEventListener('pointerdown', (e) => {
   if (knife.stroke) apply(knife.finish(), 8);
   reach();
   knife.press(hand.x, hand.y);
+  if (pointer.touch) knife.appear();
   pressed = true;
   awake = true;
 });
@@ -347,12 +385,12 @@ function apply(m, speed, kind = 'chop') {
     if (grit > 1) {
       audio?.crunch(Math.min(8, Math.floor(grit)), pan(x));
       for (let k = 0; k < Math.min(4, grit); k++)
-        crumble(x + rnd(0.15), y + rnd(0.15), (Math.random() < 0.75 ? 0.5 : -0.5) * SIZE.D, kind === 'slice' ? rnd(2) : 0);
+        spill(x + rnd(0.15), y + rnd(0.15), Math.random() < 0.75 ? 1 : -1, kind === 'slice' ? rnd(2) : 0);
       grit %= 1;
     }
   }
   if (m.board) audio?.board(pan(x));
-  for (const [a, b] of m.dust) for (let k = 0; k < 4; k++) crumble(a, b, rnd(SIZE.D / 2));
+  for (const [a, b] of m.dust) for (let k = 0; k < 4; k++) crumble(a, b, rnd(form.D / 2));
   if (m.changed) stale = dirty = true;
   // Redrawing the cut is the costly part: a slow machine does it less often while
   // the blade, which hides the difference, is still moving.
@@ -388,24 +426,24 @@ function mark() {
 
 function moveKnife(dt) {
   if (!pointer.seen) return false;
-  if (!pointer.down && !knife.stroke) reach();
+  if (!pointer.down && !knife.stroke) reach(dt);
   else if (pointer.down) track(); // once released, the hand stays where it let go
   pressed = false;
-  const was = { ...knife.edge, roll: knife.roll };
+  const was = { ...knife.edge, shown: knife.shown, roll: knife.roll };
   const before = knife.stroke;
   const m = knife.move(dt, hand.x, hand.y);
-  const stroke = knife.stroke ?? before;
   const { x, y } = knife.edge;
   const speed = Math.hypot(x - was.x, y - was.y) / Math.max(dt, 1e-3);
-  apply(m, speed, stroke?.kind);
-  if (before && before !== knife.stroke && before.cut > 0.8) learn(before.kind);
-  audio?.scrape(m.length ? speed * (stroke.kind === 'chop' ? 0.7 : 1.2) : 0);
+  apply(m, speed, m.kind);
+  if (before ? before !== knife.stroke && before.cut > 0.8 : !knife.stroke && m.length > 0.8) learn(m.kind ?? before.kind);
+  audio?.scrape(m.length ? speed * (m.kind === 'chop' ? 0.7 : 1.2) : 0);
   mark();
   // Rolled flat, the blade rests on the cut instead of sinking half into it.
-  blade.position.set(x, y + Math.abs(Math.sin(knife.roll)) * BLADE.thick * 0.5, 0);
+  const { shown } = knife;
+  blade.position.set(shown.x, shown.y + Math.abs(Math.sin(knife.roll)) * BLADE.thick * 0.5, 0);
   blade.rotation.z = knife.roll;
   blade.visible = !pointer.touch || pointer.down || !!knife.stroke;
-  return !!knife.stroke || pointer.down || Math.hypot(x - was.x, y - was.y) + Math.abs(knife.roll - was.roll) > 0.002;
+  return !!knife.stroke || pointer.down || Math.hypot(shown.x - was.shown.x, shown.y - was.shown.y) + Math.abs(knife.roll - was.roll) > 0.002;
 }
 
 // ---- new bar ------------------------------------------------------------
@@ -428,8 +466,12 @@ function changeover(dt) {
     if (clock < 0.55) return;
     for (const p of [...pieces.list]) drop(p);
     clearCrumbs();
-    soap = new Soap(SIZE);
+    form = pieces.form = deal(form);
+    build = shaper(form);
+    soap = new Soap(form);
     knife = new Knife(soap);
+    look.set(SOAPS[colour], form);
+    sizeBlade();
     refresh();
     pieces.setBar(soap.parts);
     standing.position.x = loose.position.x = crumbs.position.x = 0;
@@ -465,13 +507,14 @@ const swatches = SOAPS.map((s, i) => {
   $('soaps').append(b);
   return b;
 });
+let colour = 0;
 function setSoap(i) {
-  const s = SOAPS[i];
+  const s = SOAPS[(colour = i)];
   swatches.forEach((b, k) => {
     b.setAttribute('aria-checked', k === i);
     b.tabIndex = k === i ? 0 : -1;
   });
-  look.set(s);
+  look.set(s, form);
   crumbTint.set(s.base).lerp(new Color(s.vein), 0.4);
   scene.background.set(s.table);
   document.documentElement.style.setProperty('--table', s.table);
@@ -540,7 +583,7 @@ function frame(now) {
 clearCrumbs();
 setSoap(0);
 fit();
-Pieces.load(SIZE).then((p) => {
+Pieces.load(form).then((p) => {
   pieces = p;
   refresh();
   pieces.setBar(soap.parts);
@@ -561,15 +604,15 @@ Pieces.load(SIZE).then((p) => {
 // Read-only view for test/browser.mjs.
 window.__soap = {
   state: () => ({
-    phase, ratio, left: soap.left, high: soap.high, parts: soap.parts.length, pieces: pieces?.list.length ?? 0,
-    zone: knife.zone, edge: [knife.edge.x, knife.edge.y], roll: knife.roll,
+    phase, ratio, shape: form.id, size: [form.W, form.H], left: soap.left, high: soap.high, parts: soap.parts.length, pieces: pieces?.list.length ?? 0,
+    zone: knife.zone, edge: [knife.edge.x, knife.edge.y], shown: [knife.shown.x, knife.shown.y], roll: knife.roll,
     lowest: pieces ? Math.min(99, ...pieces.list.map((p) => p.body.translation().y)) : 99,
     moving: pieces?.awake ?? false, stroke: knife.stroke?.kind ?? null, fps: perf.avg ? 1000 / perf.avg : 0,
     audio: audio?.ctx.state ?? 'none', idle: !awake,
   }),
   solidAt: (x, y) => soap.parts.some((p) => p.has(x, y)),
   topAt: (x) => soap.topAt(x),
-  screen(x, y, z = SIZE.D / 2) {
+  screen(x, y, z = form.front) {
     tmp.set(x, y, z).project(camera);
     return [((tmp.x + 1) / 2) * innerWidth, ((1 - tmp.y) / 2) * innerHeight];
   },

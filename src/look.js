@@ -1,11 +1,14 @@
 // The soap's surface: colour, soft veins, the pressed-in name, and dark grooves.
 import { CanvasTexture, Color, MeshPhysicalMaterial, SRGBColorSpace, Vector3 } from 'three';
+import { K } from './soap.js';
 
-export function soapLook({ W, H, D }) {
+const DOTS = 79; // stamp pixels per soap unit
+
+export function soapLook() {
   const shared = {
     uBase: { value: new Color() },
     uVein: { value: new Color() },
-    uSize: { value: new Vector3(W, H, D) },
+    uSize: { value: new Vector3() }, // width, height, and how far forward the stamp starts
     uStamp: { value: null },
   };
   // Where the knife would go in: x, y, and 1 = downward, 2 = sideways, 0 = nowhere.
@@ -39,7 +42,7 @@ export function soapLook({ W, H, D }) {
           float swirl = sin(P.x * 0.55 + P.y * 0.8 + P.z * 0.5 + 1.7 * sin(P.y * 0.5 - P.x * 0.27 + P.z * 0.35));
           swirl = 0.7 * swirl + 0.3 * sin(P.x * 1.4 - P.y * 1.1 + 2.0 * swirl);
           vec3 tone = mix(uBase, uVein, smoothstep(0.05, 0.95, swirl) * 0.6);
-          bool face = vCap < 0.5 && P.z > uSize.z * 0.5 - 0.01;
+          bool face = vCap < 0.5 && P.z > uSize.z;
           float press = stamp(P.xy);
           if (face) tone *= 1.0 - 0.1 * press;
           if (vCap > 0.5) {
@@ -63,8 +66,6 @@ export function soapLook({ W, H, D }) {
   };
 
   const canvas = document.createElement('canvas');
-  canvas.width = 1024;
-  canvas.height = Math.round((1024 * H) / W);
   const paint = canvas.getContext('2d');
   shared.uStamp.value = new CanvasTexture(canvas);
   shared.uStamp.value.anisotropy = 8;
@@ -73,24 +74,34 @@ export function soapLook({ W, H, D }) {
     standing: material(true),
     loose: material(false),
     aim: aim.uAim.value,
-    set({ name, base, vein }) {
+    set({ name, base, vein }, form) {
       shared.uBase.value.set(base);
       shared.uVein.value.set(vein);
-      const { width: w, height: h } = canvas;
+      shared.uSize.value.set(form.W, form.H, form.face);
+      const [w, h] = [Math.round(form.W * DOTS), Math.round(form.H * DOTS)];
+      if (canvas.width !== w || canvas.height !== h) {
+        Object.assign(canvas, { width: w, height: h });
+        shared.uStamp.value.dispose(); // its size on the graphics card is fixed
+      }
       paint.fillStyle = '#000';
       paint.fillRect(0, 0, w, h);
       paint.strokeStyle = paint.fillStyle = '#fff';
       paint.lineWidth = 9;
+      paint.lineJoin = 'round';
       paint.beginPath();
-      paint.roundRect(w * 0.11, h * 0.18, w * 0.78, h * 0.64, h * 0.32);
+      for (const ring of form.frame) {
+        ring.forEach((p, k) => paint[k ? 'lineTo' : 'moveTo']((p.X / K + form.W / 2) * DOTS, h - (p.Y / K) * DOTS));
+        paint.closePath();
+      }
       paint.stroke();
       paint.textAlign = 'center';
       paint.textBaseline = 'middle';
-      let size = 210;
+      const { label } = form;
+      let size = label.h * DOTS;
       const font = () => (paint.font = `700 ${size}px "Sukhumvit Set", "Noto Sans Thai", "Leelawadee UI", Thonburi, sans-serif`);
       font();
-      while (paint.measureText(name).width > w * 0.6) (size -= 6), font();
-      paint.fillText(name, w / 2, h * 0.52);
+      while (paint.measureText(name).width > label.w * DOTS) (size -= 4), font();
+      paint.fillText(name, w / 2 + (label.x ?? 0) * DOTS, h - label.y * DOTS);
       shared.uStamp.value.needsUpdate = true;
     },
   };
