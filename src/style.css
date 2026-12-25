@@ -1,0 +1,82 @@
+:root { --ink: #2d2a26; --table: #e6c7ae; }
+* { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
+html, body { height: 100%; overflow: hidden; }
+body {
+  background: var(--table);
+  color: var(--ink);
+  font: 500 16px/1.4 "Sukhumvit Set", "Noto Sans Thai", "Leelawadee UI", sans-serif;
+  -webkit-user-select: none;
+  user-select: none;
+  transition: background-color .5s;
+}
+#stage { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; cursor: none; }
+
+#hint, #error {
+  position: fixed;
+  left: 50%;
+  bottom: max(28px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  text-align: center;
+  font-size: 20px;
+  pointer-events: none;
+  transition: opacity .4s;
+}
+#hint.done { opacity: 0; }
+
+#bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 16px 24px max(20px, env(safe-area-inset-bottom));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px 24px;
+  pointer-events: none;
+}
+#bar > * { display: flex; align-items: center; gap: 4px; pointer-events: auto; }
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  height: 44px;
+  cursor: pointer;
+  border-radius: 8px;
+  -webkit-tap-highlight-color: transparent;
+}
+button:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+
+#soaps button { padding: 0 8px; display: grid; align-content: center; justify-items: center; gap: 5px; }
+.swatch { display: block; width: 40px; height: 25px; border-radius: 9px; border: 3px solid; }
+#soaps button::after {
+  content: "";
+  width: 20px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--ink);
+  transform: scaleX(0);
+  transition: transform .18s ease-out;
+}
+#soaps button[aria-checked="true"]::after { transform: none; }
+
+/* rubble can roll under the controls */
+#soaps, #mute { background: var(--table); border-radius: 8px; transition: background-color .5s; }
+.actions button { padding: 0 16px; white-space: nowrap; }
+#mute:hover { background: color-mix(in srgb, var(--ink) 10%, var(--table)); }
+#fresh, #fresh:hover { background: var(--ink); color: var(--table); }
+#fresh:active { transform: translateY(1px); }
+
+@media (max-width: 760px) {
+  #hint, #error { bottom: 148px; }
+  #bar { flex-wrap: wrap; padding-inline: 12px; gap: 8px; }
+  .actions { width: 100%; }
+  .actions button { flex: 1; }
+  #soaps button { padding: 0 5px; }
+}
+@media (max-width: 380px) { .swatch { width: 32px; } }
